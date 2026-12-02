@@ -483,10 +483,12 @@ class Python extends Language
      * The response type as it appears in a service docstring.
      *
      * Must stay identical to the `-> ...` annotation the service template
-     * emits: a multi-model response is a `Union[...]`, and a model whose name
-     * collides with its own service is imported under a `Model` suffix.
+     * emits: a multi-model response is a `Union[...]`, and a model is named as
+     * the service module imports it (see getServiceModelTypeName).
+     *
+     * @param list<string> $enumNames
      */
-    protected function getResponseType(Operation $method, string $serviceName = ''): string
+    protected function getResponseType(Operation $method, string $serviceName = '', array $enumNames = []): string
     {
         $models = \array_filter(
             $this->getOperationResponseModels($method),
@@ -497,30 +499,50 @@ class Python extends Language
         }
 
         $names = \array_map(
-            fn(string $model): string => $this->getServiceModelTypeName($model, $serviceName),
+            fn(string $model): string => $this->getServiceModelTypeName($model, $serviceName, $enumNames),
             \array_values($models)
         );
 
         return \count($names) > 1 ? 'Union[' . \implode(', ', $names) . ']' : $names[0];
     }
 
-    protected function getServiceModelTypeName(string $model, string $serviceName): string
+    /**
+     * The name a service module binds a model to.
+     *
+     * A model whose name collides with the service class, or with an enum the
+     * same module imports, is imported under a `Model` suffix. Two imports of
+     * one name would otherwise shadow each other without any error until the
+     * shadowed one is used. Enums keep their names, since callers pass them.
+     *
+     * @param list<string> $enumNames the names the module binds its enums to
+     */
+    protected function getServiceModelTypeName(string $model, string $serviceName, array $enumNames = []): string
     {
         $name = $this->toPascalCase($model);
-        return $serviceName !== '' && $name === $this->toPascalCase($serviceName)
-            ? $name . 'Model'
-            : $name;
+        $collides = ($serviceName !== '' && $name === $this->toPascalCase($serviceName))
+            || \in_array($name, $enumNames, true);
+
+        return $collides ? $name . 'Model' : $name;
     }
 
-    protected function getServicePropertyType(Schema|Parameter $value, Specification $spec): string
+    /** @param list<string> $enumNames */
+    protected function getServicePropertyType(Schema|Parameter $value, Specification $spec, string $serviceName = '', array $enumNames = []): string
     {
         $type = $this->getTypeName($value, $spec);
-        if (!$value instanceof Parameter || !$this->usesEnumType($value)) {
-            return $type;
+        if ($value instanceof Parameter && $this->usesEnumType($value)) {
+            $enumName = $this->toPascalCase($this->getSchemaEnumName($value, $spec));
+            return \str_replace($enumName, $this->getServiceEnumName($value, $spec), $type);
         }
 
-        $enumName = $this->toPascalCase($this->getSchemaEnumName($value, $spec));
-        return \str_replace($enumName, $this->getServiceEnumName($value, $spec), $type);
+        foreach ($this->getSchemaModels($value) as $model) {
+            $name = $this->toPascalCase($model);
+            $local = $this->getServiceModelTypeName($model, $serviceName, $enumNames);
+            if ($local !== $name) {
+                $type = (string) \preg_replace('/(?<![A-Za-z0-9_])' . \preg_quote($name, '/') . '(?![A-Za-z0-9_])/', $local, $type);
+            }
+        }
+
+        return $type;
     }
 
     protected function getDocsModelTypeName(string $modelName, string $serviceName = ''): string
@@ -1028,7 +1050,8 @@ class Python extends Language
             new TwigFilter('getPropertyType', fn(Schema|Parameter $value): string => $this->getTypeName($value)),
             new TwigFilter('hasGenericType', fn(string $model, Specification $spec): bool => $this->hasGenericType($model, $spec)),
             new TwigFilter('hasGenericTypeProperty', fn(array $properties, Specification $spec): bool => $this->hasGenericTypeProperty($properties, $spec)),
-            new TwigFilter('getServicePropertyType', fn(Schema|Parameter $value, Tag $service, Specification $spec): string => $this->getServicePropertyType($value, $spec)),
+            new TwigFilter('getServicePropertyType', fn(Schema|Parameter $value, Tag $service, Specification $spec, array $enumNames = []): string => $this->getServicePropertyType($value, $spec, $service->name, $enumNames)),
+            new TwigFilter('getServiceModelName', fn(string $model, Tag $service, array $enumNames = []): string => $this->getServiceModelTypeName($model, $service->name, $enumNames)),
             new TwigFilter('getServiceEnumName', fn(Parameter $parameter, Tag $service, Specification $spec): string => $this->getServiceEnumName($parameter, $spec)),
             new TwigFilter('getModelPropertyType', fn(Schema $value, string $ownerName, Specification $spec): string => $this->getModelPropertyType($value, $spec)),
             new TwigFilter('formatDocstring', fn(string $description, int $indent): string => $this->formatDocstring($description, $indent)),
@@ -1038,7 +1061,7 @@ class Python extends Language
             new TwigFilter('formatCondition', fn(array $clauses, int $indent): string => $this->formatCondition($clauses, $indent)),
             new TwigFilter('modelPropertyNullable', fn(Schema $value): bool => !($value instanceof ArraySchema) && $value->nullable),
             new TwigFilter('getModelFieldName', fn(Schema $value, array $properties): string => $this->getModelFieldName($value, $properties)),
-            new TwigFilter('getResponseType', fn(Operation $method, string $serviceName = ''): string => $this->getResponseType($method, $serviceName)),
+            new TwigFilter('getResponseType', fn(Operation $method, string $serviceName = '', array $enumNames = []): string => $this->getResponseType($method, $serviceName, $enumNames)),
             new TwigFilter('formatParamValue', function (string $paramName, string $paramType, bool $isMultipartFormData): string {
                 if ($isMultipartFormData && $paramType === self::TYPE_BOOLEAN) {
                     return "str({$paramName}).lower() if type({$paramName}) is bool else {$paramName}";

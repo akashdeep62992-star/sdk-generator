@@ -41,21 +41,21 @@
 {% for case in method | responseCases %}
 
         if {% for field, expectedValue in case.conditions %}response.get('{{ field }}') == '{{ expectedValue }}'{% if not loop.last %} and {% endif %}{% endfor %}:
-            return self._parse_response(response, model={% if (case.model | caseUcfirst) == (service.name | caseUcfirst) %}{{ case.model | caseUcfirst }}Model{% else %}{{ case.model | caseUcfirst }}{% endif %})
+            return self._parse_response(response, model={{ case.model | getServiceModelName(service, serviceEnumNames) }})
 {% endfor %}
 
         raise AppwriteException('Unable to match response to any known model')
 {% else %}
 
-        return self._parse_response(response, model={% if ((method | responseModel) | caseUcfirst) == (service.name | caseUcfirst) %}{{ (method | responseModel) | caseUcfirst }}Model{% else %}{{ (method | responseModel) | caseUcfirst }}{% endif %})
+        return self._parse_response(response, model={{ (method | responseModel) | getServiceModelName(service, serviceEnumNames) }})
 {% endif %}
 {% elseif (method | responseModel) and (method | responseModel) != 'any' %}
 {% if (method | responseModel) | hasGenericType(spec) %}
 
-        return {% if ((method | responseModel) | caseUcfirst) == (service.name | caseUcfirst) %}{{ (method | responseModel) | caseUcfirst }}Model{% else %}{{ (method | responseModel) | caseUcfirst }}{% endif %}.with_data(response, model_type)
+        return {{ (method | responseModel) | getServiceModelName(service, serviceEnumNames) }}.with_data(response, model_type)
 {% else %}
 
-        return self._parse_response(response, model={% if ((method | responseModel) | caseUcfirst) == (service.name | caseUcfirst) %}{{ (method | responseModel) | caseUcfirst }}Model{% else %}{{ (method | responseModel) | caseUcfirst }}{% endif %})
+        return self._parse_response(response, model={{ (method | responseModel) | getServiceModelName(service, serviceEnumNames) }})
 {% endif %}
 {% else %}
 

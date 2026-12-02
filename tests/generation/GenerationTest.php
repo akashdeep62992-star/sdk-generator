@@ -660,6 +660,84 @@ final class GenerationTest extends TestCase
         $this->assertStringContainsString('    xdefault: ', $php['docs/examples/zzident/ping.md'] ?? '');
     }
 
+    /**
+     * A model and an enum imported into one Python service module under the
+     * same name would shadow each other, so the model takes the `Model` suffix
+     * everywhere the service refers to it. A model with a free name keeps it.
+     */
+    public function testPythonModelNamedAfterAnEnumIsAliased(): void
+    {
+        $model = static fn(string $name): array => ['description' => 'ok', 'content' => ['application/json' => ['schema' => ['$ref' => '#/components/schemas/' . $name]]]];
+        $document = [
+            'openapi' => '3.0.0',
+            'info' => ['title' => 'test', 'version' => '1.0.0'],
+            'tags' => [['name' => 'zzshop']],
+            'paths' => [
+                '/zzshop/addon' => [
+                    'get' => [
+                        'operationId' => 'zzshopGetAddon',
+                        'tags' => ['zzshop'],
+                        'x-appwrite' => ['method' => 'getAddon'],
+                        'responses' => ['200' => $model('zzaddon')],
+                    ],
+                    'post' => [
+                        'operationId' => 'zzshopCreateAddon',
+                        'tags' => ['zzshop'],
+                        'x-appwrite' => ['method' => 'createAddon'],
+                        'requestBody' => ['content' => ['application/json' => ['schema' => [
+                            'type' => 'object',
+                            'required' => ['zzpayload'],
+                            'properties' => ['zzpayload' => ['$ref' => '#/components/schemas/zzaddon']],
+                        ]]]],
+                        'responses' => ['201' => $model('zzaddon')],
+                    ],
+                ],
+                '/zzshop/addon/upload' => ['post' => [
+                    'operationId' => 'zzshopUploadAddon',
+                    'tags' => ['zzshop'],
+                    'x-appwrite' => ['method' => 'uploadAddon', 'type' => 'upload'],
+                    'requestBody' => ['content' => ['multipart/form-data' => ['schema' => [
+                        'type' => 'object',
+                        'required' => ['zzfile'],
+                        'properties' => ['zzfile' => ['type' => 'string', 'format' => 'binary']],
+                    ]]]],
+                    'responses' => ['201' => $model('zzaddon')],
+                ]],
+                '/zzshop/addon/price' => ['get' => [
+                    'operationId' => 'zzshopGetAddonPrice',
+                    'tags' => ['zzshop'],
+                    'x-appwrite' => ['method' => 'getAddonPrice'],
+                    'parameters' => [['name' => 'zzkey', 'in' => 'query', 'required' => true, 'schema' => ['type' => 'string', 'enum' => ['zzbasic', 'zzpremium'], 'title' => 'zzaddon']]],
+                    'responses' => ['200' => $model('zzprice')],
+                ]],
+            ],
+            'components' => ['schemas' => [
+                'zzaddon' => ['type' => 'object', 'required' => ['zzname'], 'properties' => ['zzname' => ['type' => 'string']]],
+                'zzprice' => ['type' => 'object', 'required' => ['zzamount'], 'properties' => ['zzamount' => ['type' => 'number']]],
+            ]],
+        ];
+
+        $service = $this->generateDocument($document, 'python', 'enum-model')['appwrite/services/zzshop.py'] ?? '';
+
+        $this->assertStringContainsString('from ..enums.zzaddon import Zzaddon' . "\n", $service);
+        $this->assertStringContainsString('from ..models.zzaddon import Zzaddon as ZzaddonModel' . "\n", $service);
+        $this->assertStringNotContainsString('from ..models.zzaddon import Zzaddon' . "\n", $service);
+        $this->assertStringContainsString('from ..models.zzprice import Zzprice' . "\n", $service);
+
+        // Return annotation, docstring, request-model argument and hydration all use the alias.
+        $this->assertStringContainsString(') -> ZzaddonModel:', $service);
+        $this->assertStringContainsString("        ZzaddonModel\n            API response", $service);
+        $this->assertStringContainsString('zzpayload: ZzaddonModel,', $service);
+        $this->assertStringContainsString('zzpayload : ZzaddonModel', $service);
+        $this->assertSame(3, \substr_count($service, 'model=ZzaddonModel)'));
+        $this->assertStringNotContainsString('model=Zzaddon)', $service);
+
+        // The enum keeps its name where callers pass it.
+        $this->assertStringContainsString('zzkey: Zzaddon,', $service);
+        $this->assertStringContainsString(') -> Zzprice:', $service);
+        $this->assertStringContainsString('model=Zzprice)', $service);
+    }
+
     private function removeDirectory(string $dir): void
     {
         if (!\is_dir($dir)) {
